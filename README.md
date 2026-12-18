@@ -241,6 +241,16 @@ An explicit backup directory may be passed as the first argument. The verified
 `0x39` rollback captured during this investigation is
 `/Library/Application Support/DualSenseAudio/backups/20261218-152437`.
 
+To remove the Core Audio devices, native helper and HID bridge completely while
+preserving the backups:
+
+```sh
+sudo ./scripts/uninstall.sh
+```
+
+Uninstalling does not revert the Bluetooth “Car Stereo” classification; that is
+a separate per-controller preference and is intentionally left untouched.
+
 ## How it works
 
 - `ds5audiod` is a small helper service that launchd runs as root. It owns the controller: it opens the
