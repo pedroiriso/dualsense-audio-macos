@@ -52,3 +52,15 @@ add_custom_command(TARGET DualSenseAudio POST_BUILD
 file(GLOB CLI_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/cli/*.c)
 add_executable(ds5audio ${CLI_SOURCES})
 target_link_libraries(ds5audio PRIVATE ds5engine)
+
+# Native menu bar controller. Built with the Command Line Tools Swift compiler,
+# so the project does not require a full Xcode installation.
+add_custom_command(
+    OUTPUT "${CMAKE_BINARY_DIR}/DualSense Audio.app/Contents/MacOS/DualSense Audio"
+    COMMAND "${CMAKE_SOURCE_DIR}/scripts/build-app.sh"
+    DEPENDS "${CMAKE_SOURCE_DIR}/app/DualSenseAudioApp.swift"
+            "${CMAKE_SOURCE_DIR}/app/Info.plist"
+            "${CMAKE_SOURCE_DIR}/scripts/build-app.sh"
+    VERBATIM)
+add_custom_target(DualSenseAudioApp ALL
+    DEPENDS "${CMAKE_BINARY_DIR}/DualSense Audio.app/Contents/MacOS/DualSense Audio")

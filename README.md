@@ -306,6 +306,22 @@ The DualSense Bluetooth audio protocol was worked out from these open-source pro
 
 Audio is encoded and decoded with [Opus](https://opus-codec.org).
 
+## Menu bar app
+
+Build the native Apple Silicon menu bar app without Xcode:
+
+```sh
+./scripts/build-app.sh
+```
+
+`DualSense Audio.app` uses system-symbol status icons. When it opens it stores
+the current default output and selects `DualSense Headphones` as soon as the
+controller is available. Disabling audio or choosing **Salir y restaurar
+audio** returns to the stored device. The menu also exposes Sound Settings and
+a copyable diagnostic summary. It has no Dock icon and performs no HID or audio
+encoding itself; the installed helper and bridge remain idle until Core Audio
+opens the DualSense output.
+
 ## License
 
 [MIT](LICENSE). DualSense and PlayStation are trademarks of Sony Interactive Entertainment.

@@ -6,6 +6,7 @@ set -euo pipefail
 readonly LABEL="com.psgrok.DualSenseAudio.helper"
 readonly BRIDGE_LABEL="com.psgrok.DualSenseAudio.hidbridge"
 readonly DRIVER="/Library/Audio/Plug-Ins/HAL/DualSenseAudio.driver"
+readonly APP="/Applications/DualSense Audio.app"
 readonly SUPPORT_DIR="/Library/Application Support/DualSenseAudio"
 readonly DAEMON="${SUPPORT_DIR}/ds5audiod"
 readonly BRIDGE="${SUPPORT_DIR}/ds5_hid_bridge.py"
@@ -43,6 +44,7 @@ fi
 
 # 1. Driver; restarting coreaudiod unloads it, which ends its sessions with the daemon.
 rm -rf "${DRIVER}"
+rm -rf "${APP}"
 restart_coreaudiod
 
 # 2. Native daemon and HID bridge. Stop the native sender first, then its writer.

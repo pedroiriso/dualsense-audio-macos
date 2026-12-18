@@ -8,6 +8,7 @@ readonly LABEL="com.psgrok.DualSenseAudio.helper"
 readonly BRIDGE_LABEL="com.psgrok.DualSenseAudio.hidbridge"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly DRIVER_SRC="${repo_root}/build/DualSenseAudio.driver"
+readonly APP_SRC="${repo_root}/build/DualSense Audio.app"
 readonly DAEMON_SRC="${repo_root}/build/ds5audiod"
 readonly PLIST_SRC="${repo_root}/src/daemon/${LABEL}.plist"
 readonly BRIDGE_SRC="${repo_root}/scripts/ds5_hid_bridge.py"
@@ -15,6 +16,7 @@ readonly BRIDGE_PLIST_SRC="${repo_root}/src/daemon/${BRIDGE_LABEL}.plist"
 readonly HID_MODULE_SRC="${repo_root}/third_party/hidapi-prebuilt/macos-arm64-py39/hid.cpython-39-darwin.so"
 readonly HAL_DIR="/Library/Audio/Plug-Ins/HAL"
 readonly DRIVER="${HAL_DIR}/DualSenseAudio.driver"
+readonly APP="/Applications/DualSense Audio.app"
 readonly SUPPORT_DIR="/Library/Application Support/DualSenseAudio"
 readonly BACKUP_ROOT="${SUPPORT_DIR}/backups"
 readonly DAEMON="${SUPPORT_DIR}/ds5audiod"
@@ -55,7 +57,7 @@ install_user="${SUDO_USER:-$(stat -f %Su /dev/console)}"
     echo "error: run with sudo from the desktop user that will use the controller" >&2; exit 1;
 }
 install_group="$(id -gn "${install_user}")"
-for file in "${DRIVER_SRC}/Contents/MacOS/DualSenseAudio" "${DAEMON_SRC}"; do
+for file in "${DRIVER_SRC}/Contents/MacOS/DualSenseAudio" "${DAEMON_SRC}" "${APP_SRC}/Contents/MacOS/DualSense Audio"; do
     if [[ ! -x "${file}" ]]; then
         echo "error: ${file} is missing; build first (see README.md)" >&2
         exit 1
@@ -73,7 +75,7 @@ bootout_daemon "${LABEL}"
 bootout_daemon "${BRIDGE_LABEL}"
 
 # 2. Preserve the currently installed version before replacing anything.
-if [[ -e "${DAEMON}" || -e "${PLIST}" || -e "${DRIVER}" || -e "${BRIDGE}" || -e "${BRIDGE_PLIST}" || -e "${PYTHON_PACKAGES}" ]]; then
+if [[ -e "${DAEMON}" || -e "${PLIST}" || -e "${DRIVER}" || -e "${APP}" || -e "${BRIDGE}" || -e "${BRIDGE_PLIST}" || -e "${PYTHON_PACKAGES}" ]]; then
     backup_dir="${BACKUP_ROOT}/$(date +%Y%m%d-%H%M%S)"
     mkdir -p "${backup_dir}"
     [[ ! -e "${DAEMON}" ]] || install -m 755 "${DAEMON}" "${backup_dir}/ds5audiod"
@@ -82,6 +84,7 @@ if [[ -e "${DAEMON}" || -e "${PLIST}" || -e "${DRIVER}" || -e "${BRIDGE}" || -e 
     [[ ! -e "${BRIDGE_PLIST}" ]] || install -m 644 "${BRIDGE_PLIST}" "${backup_dir}/${BRIDGE_LABEL}.plist"
     [[ ! -e "${PYTHON_PACKAGES}" ]] || ditto "${PYTHON_PACKAGES}" "${backup_dir}/python-packages"
     [[ ! -e "${DRIVER}" ]] || ditto "${DRIVER}" "${backup_dir}/DualSenseAudio.driver"
+    [[ ! -e "${APP}" ]] || ditto "${APP}" "${backup_dir}/DualSense Audio.app"
     echo "Backed up previous installation to ${backup_dir}"
 fi
 
@@ -115,6 +118,12 @@ find "${DRIVER}" -type d -exec chmod 755 {} +
 find "${DRIVER}" -type f -exec chmod 644 {} +
 chmod 755 "${DRIVER}/Contents/MacOS/DualSenseAudio"
 
-# 6. coreaudiod loads the new driver.
+# 6. Menu bar app. It selects the DualSense while open and restores the
+#    previous default output on quit.
+rm -rf "${APP}"
+ditto "${APP_SRC}" "${APP}"
+chown -R root:wheel "${APP}"
+
+# 7. coreaudiod loads the new driver.
 restart_coreaudiod
-echo "Installed persistent HID bridge, ${DAEMON}, ${PLIST} and ${DRIVER}"
+echo "Installed DualSense Audio.app, persistent HID bridge, helper and HAL driver"
