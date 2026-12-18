@@ -17,14 +17,16 @@ enum {
     // B: mic session toggle.
     DS5_MIC_TOGGLE_REPORT_ID = 0x32,
     DS5_MIC_TOGGLE_REPORT_LEN = 142,
-    // C: speaker audio, one 3-DH1 baseband packet.
-    DS5_SPEAKER_REPORT_ID = 0x31,
-    DS5_SPEAKER_REPORT_LEN = 78,
-    DS5_SPEAKER_OPUS_BYTES = 31,          // bytes per speaker Opus frame
+    // C: one headset Opus frame in the smaller, more reliable report.
+    DS5_SPEAKER_REPORT_ID = 0x35,
+    DS5_SPEAKER_REPORT_LEN = 334,
+    DS5_SPEAKER_OPUS_BYTES = 200,         // bytes per stereo headset Opus frame
     DS5_SPEAKER_FRAME_INPUT = 512,        // 48 kHz input frames consumed per Opus frame
-    DS5_SPEAKER_FRAMES_PER_REPORT = 1024, // two Opus frames per report
+    DS5_SPEAKER_FRAMES_PER_REPORT = 512,  // 48 kHz input consumed per report
     DS5_SPEAKER_PREBUFFER_FRAMES = 2048,  // speaker frames queued before the sender starts consuming them
     DS5_OPUS_FRAME_SAMPLES = 480,         // samples in one 10 ms Opus frame at 48 kHz
+    // Measured pad clock: 10.669 ms per decoded Opus frame on this hardware.
+    DS5_PAD_FRAME_INTERVAL_NS = 10669000,
 
     // Input reports.
     DS5_INPUT_REPORT_ID = 0x31,
@@ -60,8 +62,8 @@ void ds5_build_config(uint8_t out[DS5_CONFIG_REPORT_LEN], ds5_counters *c);
 // B: [0]=0x32 [1]=seq<<4 [2]=0x91 [3]=7 [4]=open?0xFF:0xFE [9]=48 [10]=c->session (then c->session += 1)
 //    [11]=0x92 [12]=64, all else 0.
 void ds5_build_mic_toggle(uint8_t out[DS5_MIC_TOGGLE_REPORT_LEN], ds5_counters *c, bool open);
-// C: c->session += 2 first, then [0]=0x31 [1]=seq<<4 [2]=0x91 [3]=6 [4]=mic_open?0x7F:0x7E [5..8]=48
-//    [9]=c->session [10]=0xD3 [11]=31 [12..42]=frame1 [43..73]=frame2.
+// C: report 0x35. Seven-byte control payload [4..10], sized headset header 0x96,200 [11..12],
+//    one 200-byte Opus frame [13..212], padding, CRC [330..333].
 void ds5_build_speaker(uint8_t out[DS5_SPEAKER_REPORT_LEN], ds5_counters *c, bool mic_open,
                        const uint8_t frame1[DS5_SPEAKER_OPUS_BYTES], const uint8_t frame2[DS5_SPEAKER_OPUS_BYTES]);
 

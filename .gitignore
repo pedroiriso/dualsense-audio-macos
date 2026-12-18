@@ -1,2 +1,5 @@
 build/
+build.*/
+work/
+*.bak
 .DS_Store

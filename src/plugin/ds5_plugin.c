@@ -1,5 +1,5 @@
 // DualSenseAudio: Core Audio HAL plug-in (AudioServerPlugIn) that publishes a Bluetooth DualSense's
-// speaker as an output device and its microphone as an input device.
+// 3.5 mm headset jack as an output device and its microphone as an input device.
 //
 // The plug-in runs as _coreaudiod in coreaudiod's sandboxed driver host, which may not open HID devices.
 // The root helper daemon ds5audiod owns the controller, and this plug-in is its client (see ds5_shared.h):
@@ -9,7 +9,7 @@
 // Objects (fixed IDs). Both devices are owned by the plug-in and are published only while the daemon
 // reports a connected controller:
 //   1  plug-in
-//   2  "DualSense Speaker"     3 output stream (2 ch float32), 4 volume control, 5 mute control
+//   2  "DualSense Headphones"  3 output stream (2 ch float32), 4 volume control, 5 mute control
 //   6  "DualSense Microphone"  7 input stream (1 ch float32)
 //
 // Threads:
@@ -100,9 +100,9 @@ static hal_device g_speaker = {
     .input = false,
     .channels = 2,
     .latency = 2048,
-    .name = CFSTR("DualSense Speaker"),
-    .uid = CFSTR("com.psgrok.DualSenseAudio.Speaker"),
-    .label = "speaker",
+    .name = CFSTR("DualSense Headphones"),
+    .uid = CFSTR("com.psgrok.DualSenseAudio.Headphones"),
+    .label = "headphones",
     .start_op = DS5_OP_SPEAKER_START,
     .stop_op = DS5_OP_SPEAKER_STOP,
     .stream_active = true,

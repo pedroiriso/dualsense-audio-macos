@@ -99,6 +99,148 @@ than once.
 - One controller at a time, Bluetooth only. A USB-connected DualSense already works as a normal USB audio
   device without this driver.
 
+## Experimental 3.5 mm headset work
+
+The compact 78-byte speaker stream is not a headset stream.  Changing its
+audio sub-packet byte from `0xD3` to `0xD6` has not produced jack output and is
+kept only as a negative control in `tools/dualsense_probe.py`.
+
+Known working headset implementations use a sized `0x16` sub-packet
+(`0x96`, length 200), containing a 200-byte stereo Opus frame, normally inside
+the declared 334-byte HID report `0x35`.  The control report must also set
+`AllowHeadphoneVolume` (`valid_flag0` bit 4), a non-zero headphone volume, and
+the `L-R-X` stereo output path.  Bluetooth output CRC is standard reflected
+CRC-32 over a synthetic leading byte `0xA2` plus the report except its trailing
+four CRC bytes, stored little-endian.
+
+On this Mac, the controller currently appears as Bluetooth type `Gamepad` and
+macOS places its ACL link in sniff/power-saving mode.  Measurements from the
+reference macOS implementation put that path near 10 KB/s, below the roughly
+31 KB/s required by one 334-byte headset frame every 10.667 ms.  A successful
+HID write only confirms queueing, not delivery to the controller; long writes
+or accepted packets therefore do not establish working audio.
+
+The controller consumes each nominal 480-sample Opus frame over approximately
+10.667 ms (an effective 45 kHz DAC clock).  Production playback must resample
+48 kHz Core Audio input to 45 kHz before encoding, and pace frames at
+`480/45000` seconds.  The probe uses a generated tone and reports HID write
+latency; it does not install a driver, use `sudo`, change SIP, or modify macOS
+preferences.
+
+Safety and backups for the current experiment:
+
+- Original protocol source: `src/engine/ds5_protocol.c.bak`.
+- Probe backup before the calibrated full-report changes:
+  the original probe backup (created during the investigation).
+- No privileged command or internal Bluetooth preference change has been run.
+
+### Hardware result — 2026-12-18
+
+Verified on the connected regular DualSense (`054C:0CE6`) over Bluetooth on an
+Apple-silicon Mac:
+
+- `tools/dualsense_probe.py --mode full --seconds 0.75 --volume 80 --pattern both`
+  produced an audible 440 Hz tone correctly in both sides of headphones connected
+  to the controller's 3.5 mm jack.
+- Lower-volume runs at `8/127` were inaudible; a run at `64/127` was first heard
+  on the right side. Sending identical PCM to both Opus channels at `80/127`
+  confirmed working stereo output.
+- The calibration feature report `0x05` returned 41 bytes before streaming.
+- All 71 HID writes were accepted, but individual 334-byte writes commonly
+  blocked for roughly 75–150 ms instead of the required 10.667 ms. The short
+  tone proves framing, CRC, codec and jack routing; it does not yet prove
+  sustainable real-time playback.
+
+### USB loopback measurements — 2026-12-18
+
+The controller headphone output was connected to a GeneralPlus USB audio input
+and captured at 48 kHz mono. Silence was detected at `-35 dBFS` with a minimum
+duration of 15 ms:
+
+- Python/hidapi report `0x35` (334 B, one Opus frame): one 131 ms dropout in
+  roughly 13.5 seconds of active tone; 1,407 writes, 3 late.
+- Python/hidapi report `0x39` (547 B, two Opus frames plus haptics): roughly 30
+  dropouts of 15–87 ms over the same test; 704 writes, none late.
+
+This makes `0x35` the preferred transport on this Mac even though it sends more
+reports. HID write acceptance and sender deadlines do not predict decoded audio
+continuity.
+
+The first native C `0x35` port is not installable yet: IOHID accepts every
+334-byte report and the encoded frame is non-zero/valid, but USB loopback sees
+silence. The equivalent Python/hidapi packet produces audio immediately. Tests
+already matched routing bytes, 100 ms routing delay, session counter reset,
+calibration read, gamepad usage selection and maximum report size. The remaining
+work is to capture or instrument the effective macOS HID write path and explain
+that delivery difference. The currently installed daemon remains the earlier
+working `0x39` build until this is resolved.
+
+Follow-up isolated the behavior further:
+
+- Python HIDAPI 0.15 produces `0x35` audio both with its default exclusive open
+  and with `hid_darwin_set_open_exclusive(0)` (shared access). Buttons therefore
+  do not inherently need to be blocked for stable audio.
+- Direct IOKit stayed silent with shared or seized opens, a fresh
+  `IOHIDDeviceCreate` handle, the correct Gamepad usage, a scheduled run loop,
+  matching routing delay and identical report bytes.
+- Vendoring the HIDAPI 0.15 macOS backend into the native helper also stayed
+  silent, both alongside and without an active persistent `IOHIDManager`.
+
+The remaining comparison is now binary/build-level: determine why the HIDAPI C
+code embedded in `hid.cpython-39-darwin.so` behaves differently from the same
+0.15 source compiled by this CMake project.
+
+Binary/toolchain comparison completed:
+
+- The working `hid.cpython-39-darwin.so` reports HIDAPI 0.15.0 and was built
+  with deployment target macOS 11.0 and SDK 15.5.
+- Rebuilding the same 0.15.0 sdist with the current SDK 27.3 produces a Python
+  module that enumerates the controller and accepts all `0x35` writes, but USB
+  loopback records silence.
+- Compiling the vendored C backend with `-mmacosx-version-min=11.0 -O2` still
+  records silence; its Mach-O load command shows minOS 11.0 but SDK 27.3.
+
+The SDK used to compile the Darwin HID backend is therefore the remaining
+observed discriminator. A short-term prototype can delegate packet writes to
+the known-working prebuilt module. The native release should instead compile
+that isolated backend against an archived macOS 15.5 SDK, while the rest of the
+driver continues to target the current OS. This does not require disabling SIP.
+
+### Temporary `0x35` bridge validation (2026-12-18)
+
+The short-term prototype is implemented in `scripts/ds5_hid_bridge.py`. The
+native engine still owns Core Audio, Opus, CRC, routing and 10.669 ms pacing;
+the bridge only forwards complete reports through the verified prebuilt HIDAPI
+module, opened non-exclusively so normal controller clients remain attached.
+
+During the first bridge test the USB loopback caught a protocol regression:
+the native `0x35` builder still used compact header `0xD6`. Report `0x35`
+requires the sized type-`0x16` header `0x96`. After correcting it, loopback
+recorded the complete six-second tone. One 116 ms hole was detected in that
+short run. This is substantially better than the installed `0x39` baseline,
+but music must be measured for a longer interval before treating it as stable.
+
+The bridge remains an interim compatibility component, not the intended final
+native backend. The verified Apple Silicon/Python 3.9 HIDAPI extension is
+packaged under `third_party/hidapi-prebuilt` and installed beside the helper;
+the source tree no longer depends on a virtualenv or anything in Downloads.
+`scripts/install.sh` installs it as
+`com.psgrok.DualSenseAudio.hidbridge`, starts it before the native helper, and
+launchd restarts it after a crash or reboot. The bridge itself keeps its socket
+alive and reopens HID after a transient controller disconnect.
+
+Every install saves the previous daemon, HAL driver, plists and bridge (when
+present) below `/Library/Application Support/DualSenseAudio/backups`. To return
+to the last complete pre-bridge installation:
+
+```sh
+sudo ./scripts/restore-backup.sh
+```
+
+An explicit backup directory may be passed as the first argument. The verified
+`0x39` rollback captured during this investigation is
+`/Library/Application Support/DualSenseAudio/backups/20261218-152437`.
+
 ## How it works
 
 - `ds5audiod` is a small helper service that launchd runs as root. It owns the controller: it opens the

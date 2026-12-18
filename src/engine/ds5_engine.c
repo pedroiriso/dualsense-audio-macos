@@ -21,6 +21,7 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDKeys.h>
 #include <IOKit/hid/IOHIDManager.h>
+#include <IOKit/IOKitLib.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -29,11 +30,16 @@
 #include <os/log.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+#define DS5_HID_BRIDGE_SOCKET "/tmp/com.psgrok.DualSenseAudio.hid.sock"
 
 enum {
     MIC_OPEN_MAX_RESENDS = 4,
@@ -77,6 +83,7 @@ struct ds5_engine {
     CFRunLoopTimerRef housekeeping;
     IOHIDManagerRef manager;
     IOHIDDeviceRef device; // attached controller (retained)
+    int bridge_fd; // connected datagram socket; Python bridge owns the known-good HIDAPI writer
     IOReturn last_open_error;
     uint64_t next_scan_ns;
     bool seized;
@@ -144,11 +151,31 @@ static uint64_t ns_to_abs(uint64_t ns) {
     return (uint64_t)((__uint128_t)ns * g_timebase.denom / g_timebase.numer);
 }
 
-// Offset of speaker tick k from the schedule anchor: k * 1024/48000 s in mach absolute units, computed
-// exactly so the schedule never accumulates rounding drift.
+static int bridge_connect(void) {
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    strlcpy(addr.sun_path, DS5_HID_BRIDGE_SOCKET, sizeof addr.sun_path);
+    if (connect(fd, (const struct sockaddr *)&addr, sizeof addr) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static IOReturn bridge_write(ds5_engine *e, const uint8_t *report, size_t len) {
+    if (e->bridge_fd < 0)
+        return kIOReturnNotAttached;
+    ssize_t n = send(e->bridge_fd, report, len, MSG_DONTWAIT);
+    return n == (ssize_t)len ? kIOReturnSuccess : kIOReturnIOError;
+}
+
+// Offset of speaker tick k from the schedule anchor. Each 0x35 report carries
+// one Opus frame; the pad consumes it on its own ~44,991 Hz clock.
 static uint64_t tick_offset_abs(uint64_t k) {
-    __uint128_t num = (__uint128_t)k * DS5_SPEAKER_FRAMES_PER_REPORT * NSEC_PER_SEC * g_timebase.denom;
-    return (uint64_t)(num / ((__uint128_t)DS5_SAMPLE_RATE * g_timebase.numer));
+    __uint128_t ns = (__uint128_t)k * DS5_PAD_FRAME_INTERVAL_NS;
+    return (uint64_t)(ns * g_timebase.denom / g_timebase.numer);
 }
 
 // MARK: - Stats windows
@@ -183,9 +210,9 @@ static IOReturn send_config(ds5_engine *e) {
     uint8_t rep[DS5_CONFIG_REPORT_LEN];
     IOReturn r = kIOReturnNotAttached;
     pthread_mutex_lock(&e->send_lock);
-    if (e->send_dev) {
+    if (e->send_dev && e->bridge_fd >= 0) {
         ds5_build_config(rep, &e->counters);
-        r = IOHIDDeviceSetReport(e->send_dev, kIOHIDReportTypeOutput, DS5_CONFIG_REPORT_ID, rep, sizeof rep);
+        r = bridge_write(e, rep, sizeof rep);
     }
     pthread_mutex_unlock(&e->send_lock);
     if (r != kIOReturnSuccess)
@@ -199,9 +226,9 @@ static IOReturn send_mic_toggle(ds5_engine *e, bool open) {
     uint8_t rep[DS5_MIC_TOGGLE_REPORT_LEN];
     IOReturn r = kIOReturnNotAttached;
     pthread_mutex_lock(&e->send_lock);
-    if (e->send_dev) {
+    if (e->send_dev && e->bridge_fd >= 0) {
         ds5_build_mic_toggle(rep, &e->counters, open);
-        r = IOHIDDeviceSetReport(e->send_dev, kIOHIDReportTypeOutput, DS5_MIC_TOGGLE_REPORT_ID, rep, sizeof rep);
+        r = bridge_write(e, rep, sizeof rep);
     }
     if (!open)
         e->mic_open = false;
@@ -217,12 +244,12 @@ static IOReturn send_mic_toggle(ds5_engine *e, bool open) {
 static bool send_speaker_report(ds5_engine *e, const uint8_t *frame1, const uint8_t *frame2, IOReturn *result) {
     uint8_t rep[DS5_SPEAKER_REPORT_LEN];
     pthread_mutex_lock(&e->send_lock);
-    if (!e->send_dev) {
+    if (!e->send_dev || e->bridge_fd < 0) {
         pthread_mutex_unlock(&e->send_lock);
         return false;
     }
     ds5_build_speaker(rep, &e->counters, e->mic_open, frame1, frame2);
-    *result = IOHIDDeviceSetReport(e->send_dev, kIOHIDReportTypeOutput, DS5_SPEAKER_REPORT_ID, rep, sizeof rep);
+    *result = bridge_write(e, rep, sizeof rep);
     pthread_mutex_unlock(&e->send_lock);
     return true;
 }
@@ -252,6 +279,20 @@ static void on_input_report(void *ctx, IOReturn result, void *sender, IOHIDRepor
 
 static void register_input(ds5_engine *e, IOHIDDeviceRef dev) {
     IOHIDDeviceRegisterInputReportCallback(dev, e->input_buf, DS5_INPUT_REPORT_BUFFER, on_input_report, e);
+}
+
+static int hid_int_property(IOHIDDeviceRef dev, CFStringRef key) {
+    int value = 0;
+    CFNumberRef number = IOHIDDeviceGetProperty(dev, key);
+    if (number && CFGetTypeID(number) == CFNumberGetTypeID())
+        CFNumberGetValue(number, kCFNumberIntType, &value);
+    return value;
+}
+
+static bool is_audio_capable_gamepad(IOHIDDeviceRef dev) {
+    return hid_int_property(dev, CFSTR(kIOHIDPrimaryUsagePageKey)) == kHIDPage_GenericDesktop &&
+           hid_int_property(dev, CFSTR(kIOHIDPrimaryUsageKey)) == kHIDUsage_GD_GamePad &&
+           hid_int_property(dev, CFSTR(kIOHIDMaxOutputReportSizeKey)) >= DS5_SPEAKER_REPORT_LEN;
 }
 
 // Shared -> exclusive. The send lock keeps speaker reports off the device while it is reopened.
@@ -330,37 +371,31 @@ static void mic_close_sequence(ds5_engine *e) {
 }
 
 static bool attach_device(ds5_engine *e, IOHIDDeviceRef dev) {
-    IOReturn r = IOHIDDeviceOpen(dev, kIOHIDOptionsTypeNone);
-    if (r != kIOReturnSuccess) {
-        // Another client holds the seize: IOKit counts the open anyway; undo it and retry later.
-        if (r == kIOReturnExclusiveAccess)
-            IOHIDDeviceClose(dev, kIOHIDOptionsTypeNone);
-        if (r != e->last_open_error)
-            os_log_error(g_log, "DualSense open failed: 0x%08x%{public}s", r,
-                         r == kIOReturnExclusiveAccess ? " (held exclusively by another client); retrying" : "");
-        e->last_open_error = r;
+    if (!is_audio_capable_gamepad(dev))
+        return false;
+    io_service_t service = IOHIDDeviceGetService(dev);
+    uint64_t entry_id = 0;
+    if (!service || IORegistryEntryGetRegistryEntryID(service, &entry_id) != KERN_SUCCESS)
+        return false;
+    int bridge_fd = bridge_connect();
+    if (bridge_fd < 0) {
         e->next_scan_ns = now_ns() + ATTACH_RETRY_NS;
+        os_log_error(g_log, "HID bridge is not available at %{public}s", DS5_HID_BRIDGE_SOCKET);
         return false;
     }
     e->last_open_error = kIOReturnSuccess;
     e->device = (IOHIDDeviceRef)CFRetain(dev);
+    e->bridge_fd = bridge_fd;
     e->seized = false;
-    register_input(e, dev);
-
-    // Calibration feature read: harmless, and it switches a Bluetooth DualSense to full 0x31 reports.
-    uint8_t feature[DS5_FEATURE_CALIBRATION_LEN] = {DS5_FEATURE_CALIBRATION_ID};
-    CFIndex feature_len = sizeof feature;
-    r = IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, DS5_FEATURE_CALIBRATION_ID, feature, &feature_len);
-    if (r != kIOReturnSuccess)
-        os_log_error(g_log, "feature 0x05 read failed: 0x%08x", r);
-
+    atomic_store(&e->exclusive, false);
     pthread_mutex_lock(&e->send_lock);
     e->send_dev = dev;
     e->mic_open = false;
     pthread_mutex_unlock(&e->send_lock);
 
-    // Scrub: close a mic session a crashed process may have left streaming.
-    send_mic_toggle(e, false);
+    // Do not send the legacy 0x32 microphone scrub here. On this firmware it
+    // leaves the smaller 0x35 headset channel silent until another client
+    // reinitializes the audio state. Mic open/close owns its cleanup sequence.
 
     // Resume sessions that were running across a disconnect. The mic sequence sends the config report
     // itself; the speaker needs it on its own if the mic is not running or could not be reopened.
@@ -386,16 +421,17 @@ static void detach_device(ds5_engine *e, bool notify) {
         return;
     atomic_store(&e->connected, false);
     pthread_mutex_lock(&e->send_lock); // waits out an in-flight speaker report
+    int bridge_fd = e->bridge_fd;
+    e->bridge_fd = -1;
     e->send_dev = NULL;
     e->mic_open = false;
     pthread_mutex_unlock(&e->send_lock);
+    if (bridge_fd >= 0)
+        close(bridge_fd);
     e->mic_decoding = false;
     e->seized = false;
     atomic_store(&e->exclusive, false);
 
-    IOHIDDeviceRegisterInputReportCallback(dev, e->input_buf, DS5_INPUT_REPORT_BUFFER, NULL, e);
-    IOHIDDeviceUnscheduleFromRunLoop(dev, e->hid_runloop, kCFRunLoopDefaultMode);
-    IOHIDDeviceClose(dev, kIOHIDOptionsTypeNone);
     CFRelease(dev);
     e->device = NULL;
     e->next_scan_ns = now_ns() + ATTACH_RETRY_NS;
@@ -642,8 +678,19 @@ static void *sender_main(void *arg) {
 static int op_speaker_prepare(ds5_engine *e) {
     if (!e->device)
         return DS5_ERR_NO_DEVICE;
+    // A fresh 0x35 headset stream starts its audio counter at zero. The
+    // attach-time microphone scrub uses the same counter but is a separate
+    // session; carrying that value into 0x35 makes this controller ignore it.
+    pthread_mutex_lock(&e->send_lock);
+    if (!e->mic_open)
+        e->counters.session = 0;
+    pthread_mutex_unlock(&e->send_lock);
     if (send_config(e) != kIOReturnSuccess)
         return DS5_ERR_IO;
+    // The routing plane is asynchronous inside the controller. The verified
+    // probe waits 100 ms before the first 0x35; shorter gaps leave the headset
+    // stream acknowledged by HID but silent on this firmware.
+    usleep(100000);
     atomic_store(&e->speaker_running, true);
     return DS5_OK;
 }
@@ -824,6 +871,7 @@ static ds5_engine *engine_create(ds5_presence_fn presence, void *ctx, void *shm,
     atomic_init(&e->mic_received, 0);
     atomic_init(&e->mic_concealed, 0);
     e->last_open_error = kIOReturnSuccess;
+    e->bridge_fd = -1;
     ds5_shm_speaker_view(shm, &e->spk_ring);
     ds5_shm_mic_view(shm, &e->mic_ring);
 

@@ -40,12 +40,14 @@ static void begin_report(uint8_t *out, size_t len, uint8_t id, ds5_counters *c) 
 void ds5_build_config(uint8_t out[DS5_CONFIG_REPORT_LEN], ds5_counters *c) {
     begin_report(out, DS5_CONFIG_REPORT_LEN, DS5_CONFIG_REPORT_ID, c);
     out[2] = 0x10;
-    out[3] = 0xE0;
+    out[3] = 0xB0;
     out[4] = 0x82;
-    out[8] = 0x7F; // speaker volume: hardware maximum
-    out[9] = 0x40;
-    out[10] = 0x31;
-    out[40] = 0x07; // SpeakerCompPreGain: maximum
+    out[7] = 0x50; // headphone volume
+    out[8] = 0x00; // internal speaker off
+    out[9] = 0x00; // microphone gain unused during playback
+    out[10] = 0x00;
+    out[12] = 0x10; // microphone muted; playback does not capture
+    out[40] = 0x00; // speaker preamp is not used by the headset
     ds5_report_seal(out, DS5_CONFIG_REPORT_LEN);
 }
 
@@ -63,17 +65,17 @@ void ds5_build_mic_toggle(uint8_t out[DS5_MIC_TOGGLE_REPORT_LEN], ds5_counters *
 
 void ds5_build_speaker(uint8_t out[DS5_SPEAKER_REPORT_LEN], ds5_counters *c, bool mic_open,
                        const uint8_t frame1[DS5_SPEAKER_OPUS_BYTES], const uint8_t frame2[DS5_SPEAKER_OPUS_BYTES]) {
-    c->session += 2;
     begin_report(out, DS5_SPEAKER_REPORT_LEN, DS5_SPEAKER_REPORT_ID, c);
     out[2] = 0x91;
-    out[3] = 6;
-    out[4] = mic_open ? 0x7F : 0x7E;
-    out[5] = out[6] = out[7] = out[8] = 48;
-    out[9] = c->session;
-    out[10] = 0xD3;
-    out[11] = DS5_SPEAKER_OPUS_BYTES;
-    memcpy(out + 12, frame1, DS5_SPEAKER_OPUS_BYTES);
-    memcpy(out + 12 + DS5_SPEAKER_OPUS_BYTES, frame2, DS5_SPEAKER_OPUS_BYTES);
+    out[3] = 7;
+    out[4] = mic_open ? 0xFF : 0xFE;
+    out[9] = 0xFF;
+    out[10] = c->session++;
+    // Sized sub-packet type 0x16: bit 7 marks the following length byte.
+    // 0xD6 is the compact two-frame form and is not decoded in report 0x35.
+    out[11] = 0x96;
+    out[12] = DS5_SPEAKER_OPUS_BYTES;
+    memcpy(out + 13, frame1, DS5_SPEAKER_OPUS_BYTES);
     ds5_report_seal(out, DS5_SPEAKER_REPORT_LEN);
 }
 

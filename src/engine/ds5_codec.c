@@ -4,13 +4,13 @@
 
 enum {
     SAMPLE_RATE = 48000,
-    SPEAKER_BITRATE = 24800,
+    SPEAKER_BITRATE = 160000,
     MIC_MAX_DECODE = 960, // room for the largest frame a malformed-but-valid packet could carry
 };
 
 OpusEncoder *ds5_speaker_encoder_create(void) {
     int err = OPUS_OK;
-    OpusEncoder *enc = opus_encoder_create(SAMPLE_RATE, 1, OPUS_APPLICATION_AUDIO, &err);
+    OpusEncoder *enc = opus_encoder_create(SAMPLE_RATE, 2, OPUS_APPLICATION_AUDIO, &err);
     if (!enc || err != OPUS_OK)
         return NULL;
     if (opus_encoder_ctl(enc, OPUS_SET_BITRATE(SPEAKER_BITRATE)) != OPUS_OK ||
@@ -27,9 +27,11 @@ void ds5_speaker_encoder_reset(OpusEncoder *enc) {
 }
 
 static bool encode_frame(OpusEncoder *enc, const float *mono512, uint8_t frame[DS5_SPEAKER_OPUS_BYTES]) {
-    float pcm[DS5_OPUS_FRAME_SAMPLES];
-    ds5_compress_512_to_480(mono512, pcm);
-    opus_int32 n = opus_encode_float(enc, pcm, DS5_OPUS_FRAME_SAMPLES, frame, DS5_SPEAKER_OPUS_BYTES);
+    float mono[DS5_OPUS_FRAME_SAMPLES], stereo[DS5_OPUS_FRAME_SAMPLES * 2];
+    ds5_compress_512_to_480(mono512, mono);
+    for (size_t i = 0; i < DS5_OPUS_FRAME_SAMPLES; i++)
+        stereo[2 * i] = stereo[2 * i + 1] = mono[i];
+    opus_int32 n = opus_encode_float(enc, stereo, DS5_OPUS_FRAME_SAMPLES, frame, DS5_SPEAKER_OPUS_BYTES);
     if (n == DS5_SPEAKER_OPUS_BYTES)
         return true;
     memset(frame, 0, DS5_SPEAKER_OPUS_BYTES);
@@ -38,9 +40,8 @@ static bool encode_frame(OpusEncoder *enc, const float *mono512, uint8_t frame[D
 
 bool ds5_speaker_encode_report(OpusEncoder *enc, const float mono[DS5_SPEAKER_FRAMES_PER_REPORT],
                                uint8_t frame1[DS5_SPEAKER_OPUS_BYTES], uint8_t frame2[DS5_SPEAKER_OPUS_BYTES]) {
-    bool ok1 = encode_frame(enc, mono, frame1);
-    bool ok2 = encode_frame(enc, mono + DS5_SPEAKER_FRAME_INPUT, frame2);
-    return ok1 && ok2;
+    memset(frame2, 0, DS5_SPEAKER_OPUS_BYTES);
+    return encode_frame(enc, mono, frame1);
 }
 
 bool ds5_mic_decoder_init(ds5_mic_decoder *m) {

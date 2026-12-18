@@ -6,12 +6,12 @@
 
 #include <opus.h>
 
-// Speaker encoder: opus_encoder_create(48000, 1, OPUS_APPLICATION_AUDIO), OPUS_SET_BITRATE(24800),
+// Headset encoder: stereo Opus at 160 kbit/s CBR. The MVP duplicates the existing mono mix to L/R.
 // OPUS_SET_VBR(0), OPUS_SET_EXPERT_FRAME_DURATION(OPUS_FRAMESIZE_10_MS). NULL on failure.
 OpusEncoder *ds5_speaker_encoder_create(void);
 void ds5_speaker_encoder_reset(OpusEncoder *enc); // OPUS_RESET_STATE
 // Encodes one report's audio: mono[0..511] and mono[512..1023] are each compressed 512 -> 480
-// (ds5_compress_512_to_480) and encoded with opus_encode_float(enc, pcm, 480, frameN, 31).
+// (ds5_compress_512_to_480), duplicated to stereo and encoded into 200-byte frames.
 // Returns true when both frames encoded to exactly DS5_SPEAKER_OPUS_BYTES; on any failure the affected
 // frame is zero-filled and false is returned. Real-time safe (no allocation).
 bool ds5_speaker_encode_report(OpusEncoder *enc, const float mono[DS5_SPEAKER_FRAMES_PER_REPORT],
